@@ -1,0 +1,82 @@
+# Builds host tests and the Xbox 360 console package (default.xex + usbmidi_360.xex)
+# using open sources (xsdk) with no Microsoft SDK and no shader compilation.
+name: Console build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+
+concurrency:
+  group: console-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host test dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential cmake ninja-build python3
+
+      - name: Build and test host target
+        run: |
+          cmake -S . -B build-host -G Ninja -DUSBMIDI_TARGET=HOST -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build-host
+          ctest --test-dir build-host --output-on-failure
+
+      - name: Validate CI and deploy scripts
+        run: |
+          bash -n tools/ci/build_console.sh
+          python3 -m py_compile tools/deploy/install_ftp.py
+
+  console-build:
+    needs: host-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      CI_CACHE: ${{ github.workspace }}/.ci-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install console build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q build-essential bison flex texinfo libgmp-dev libmpfr-dev \
+            libmpc-dev curl xz-utils patch gcc-multilib g++-multilib cmake ninja-build git python3
+
+      - name: Restore toolchain
+        id: tools
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CI_CACHE }}/xsdk-gcc
+          key: xsdk-tools-${{ runner.os }}-${{ hashFiles('XSDK_VERSION', 'tools/ci/build_console.sh') }}
+          restore-keys: xsdk-tools-${{ runner.os }}-
+
+      - name: Build toolchain and xsdk
+        run: bash tools/ci/build_console.sh --tools-only
+
+      - name: Save toolchain
+        if: steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CI_CACHE }}/xsdk-gcc
+          key: xsdk-tools-${{ runner.os }}-${{ hashFiles('XSDK_VERSION', 'tools/ci/build_console.sh') }}
+
+      - name: Build console binaries and package
+        run: bash tools/ci/build_console.sh dist/usbmidi-360
+
+      - name: Upload the console folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: usbmidi-360-console
+          path: dist/usbmidi-360
+          if-no-files-found: error
+          retention-days: 30

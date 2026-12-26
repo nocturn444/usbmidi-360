@@ -1,0 +1,8 @@
+build*/
+dist/
+.ci-cache/
+*.o
+*.a
+*.xex
+__pycache__/
+deploy.local.ini
